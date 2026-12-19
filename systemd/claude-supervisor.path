@@ -1,0 +1,12 @@
+[Unit]
+Description=Start claude-supervisor the moment a conversation opens in the Claude Code VS Code extension
+Documentation=file:///home/recoding/.claude-supervisor/README.md
+
+[Path]
+# Fires when the extension records a new/permission-updated open conversation.
+PathChanged=/home/recoding/.config/Code/User/globalStorage/anthropic.claude-code/session-permission-modes
+Unit=claude-supervisor.service
+MakeDirectory=yes
+
+[Install]
+WantedBy=default.target

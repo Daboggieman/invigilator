@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude Code global supervisor (CORE) — resumes stalled conversations, pages the owner, routes emailed replies
+Documentation=file:///home/recoding/.claude-supervisor/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Provider credentials for the resume driver (captured from the extension host).
+EnvironmentFile=/home/recoding/.claude-supervisor/env
+ExecStart=/home/recoding/.claude-supervisor/supervisor.py --loop
+WorkingDirectory=/home/recoding/.claude-supervisor
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

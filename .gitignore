@@ -1,0 +1,8 @@
+# Machine-specific / secret state — never commit
+env
+config.json
+state/
+log/
+__pycache__/
+*.pyc
+mail-body.txt

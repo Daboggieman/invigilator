@@ -1,0 +1,12 @@
+{
+  "check_interval_s": 300,
+  "inbox_interval_s": 180,
+  "stuck_min_s": 900,
+  "digest_interval_s": 4500,
+  "nudge_cap": 0,
+  "dry_run": false,
+  "mail_label": "CORE",
+  "resume_prompt": "continue",
+  "watch_mode": ["auto", "acceptEdits"],
+  "stall_markers": ["429", "502", "503", "Request timed out.", "Connection error.", "ECONNREFUSED", "overloaded"]
+}
