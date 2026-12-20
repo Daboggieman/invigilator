@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 
-BASE = os.path.expanduser("~/.claude-supervisor")
+BASE = os.path.dirname(os.path.abspath(__file__))  # self-contained: state/log live in the repo, never a shared install dir
 CONFIG = os.path.join(BASE, "config.json")
 LOG = os.path.join(BASE, "log", "supervisor.log")
 STATE_DIR = os.path.join(BASE, "state")
@@ -39,17 +39,38 @@ SESSIONS_STATE = os.path.join(STATE_DIR, "sessions.json")
 SEEN_STATE = os.path.join(STATE_DIR, "inbox-seen.json")
 TAGS_STATE = os.path.join(STATE_DIR, "tags.json")
 
+# Ensure our own working dirs exist on first run (works on any machine/OS).
+for _d in (STATE_DIR, os.path.dirname(LOG)):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except Exception:
+        pass
+
 _WARNED = set()  # one-shot warnings per process run
 
-CLAUDE_BIN = os.path.expanduser("~/.local/bin/claude")
-# Resume driver: tries the resume, and if the provider rejects the transcript as
-# too large, auto-compacts (/compact) then continues with the same message.
+CLAUDE_BIN = os.path.expanduser("~/.local/bin/claude")  # legacy fallback; resumer.py resolves per-OS
+# Resume driver (cross-platform, pure stdlib): retries transient provider errors
+# and auto-compacts (/compact) when the provider rejects an oversized transcript.
+RESUMER = os.path.join(BASE, "resumer.py")
+MAILER = os.path.join(BASE, "mailer.py")
+# Legacy Linux shell helpers (still shipped + functional; the Python paths above
+# are the cross-platform defaults).
 WRAPPER = os.path.join(BASE, "resume-with-compact.sh")
-PERM_DIR = os.path.expanduser(
-    "~/.config/Code/User/globalStorage/anthropic.claude-code/session-permission-modes"
-)
+
+def _permission_modes_dir():
+    r"""VS Code session-permission-mode files, per OS:
+    Linux ~/.config/Code/User/globalStorage/anthropic.claude-code/...
+    Windows %APPDATA%\Code\User\globalStorage\anthropic.claude-code\..."""
+    gs = "Code/User/globalStorage/anthropic.claude-code/session-permission-modes"
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(base, *gs.split("/"))
+    return os.path.expanduser(os.path.join("~/.config", *gs.split("/")))
+
+PERM_DIR = _permission_modes_dir()
 PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+PYBIN = sys.executable or "python3"
 
 DEFAULTS = {
     "check_interval_s": 300,
@@ -125,7 +146,7 @@ def _open_in_extension():
             continue
         sid = d.get("sessionId")
         pid = d.get("pid")
-        if sid and pid and os.path.exists(f"/proc/{pid}"):
+        if sid and pid and _pid_alive(pid):
             live.add(sid)
     return live
 
@@ -263,6 +284,50 @@ def _in_flight(entries):
     return started is not None
 
 
+def _pending_tool(entries):
+    """(name, input_json) of the last assistant tool_use that no tool_result
+    answered — the signature of a permission prompt waiting on Allow/Deny.
+    Returns None when the tail is a completed exchange instead."""
+    for ent in reversed(entries):
+        msg = ent.get("message") or {}
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        has_result = any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content)
+        if has_result:
+            return None  # a completed step sits later in time -> nothing pending
+        has_use = any(isinstance(p, dict) and p.get("type") == "tool_use" for p in content)
+        if has_use:
+            tool = next(p for p in content if isinstance(p, dict) and p.get("type") == "tool_use")
+            try:
+                inp = json.dumps(tool.get("input", {}), ensure_ascii=False)
+            except Exception:
+                inp = str(tool.get("input", ""))
+            return tool.get("name", "tool"), inp[:160]
+    return None
+
+
+_OPT_LINE = re.compile(r"^(?:\d+[.)]\s|[-•]\s|\([a-z]\)|[a-z][.)]\s)", re.IGNORECASE)
+_OPT_NAMED = re.compile(r"^option\s+[a-z\d]+\b", re.IGNORECASE)
+
+
+def _question_info(text):
+    """Split a waiting-for-you text into (question, [options]).  Numbered, bulleted,
+    (a)-style and 'Option X:' lines near the end are treated as answer options;
+    everything else is the question itself."""
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    options, keep = [], []
+    for ln in lines:
+        if _OPT_LINE.match(ln) or _OPT_NAMED.match(ln):
+            options.append(ln)
+        else:
+            keep.append(ln)
+    question = "\n".join(keep).strip() or text.strip()
+    return question[:600], options[:8]
+
+
 def _last_user_prompt(entries):
     for ent in reversed(entries):
         msg = ent.get("message") or {}
@@ -361,18 +426,32 @@ def classify(uuid, meta, cfg, running):
 
     final_text = _final_assistant_text(entries)
     in_flight = _in_flight(entries)
+    pending = _pending_tool(entries)
 
-    if hit or in_flight:
+    if hit:
         detail = ("stall markers " + ",".join(hit)) if hit else "in-flight tool call"
         return "stalled", detail
 
+    # A permission prompt: the assistant issued a tool_use that never got its
+    # result — the tab is showing Allow/Deny (or waiting on the gate). That is
+    # a YOU decision, not a hard stall, so it must page as a question.
+    # (Marker lines beat this: a provider 500 emitted alongside a pending call
+    # is a gateway outage, not a choice for the owner.)
+    if pending:
+        return "awaiting", f"wants to run: {pending[0]} {pending[1]!r} ::allow::"
+
+    if in_flight:
+        return "stalled", "in-flight tool call (provider cut mid-call)"
+
     looks_waiting = bool(final_text) and (
-        final_text.rstrip().endswith("?")
-        or any(w in final_text.lower() for w in ("please", " i need ", "confirm", "approve", "choose", "select"))
-        or "? " in final_text
+        "?" in final_text
+        or any(w in final_text.lower() for w in ("please", " i need ", "confirm", "approve", "choose", "select", " which "))
     )
     if looks_waiting:
-        return "awaiting", final_text[:120]
+        q, opts = _question_info(final_text)
+        if opts:
+            return "awaiting", f"{q} ::options:: {' || '.join(opts)}"
+        return "awaiting", q[:400]
     return "finished", f"last text: {final_text[:80] or '(none)'}"
 
 
@@ -381,11 +460,30 @@ def classify(uuid, meta, cfg, running):
 # --------------------------------------------------------------------------
 
 def _pid_alive(pid):
+    """True if the process is running. os.kill(pid, 0) is the portable probe
+    (works on Windows and Linux); on Linux we additionally skip zombie states,
+    which os.kill would happily report as alive."""
+    if not pid:
+        return False
     try:
-        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, timeout=5).stdout.strip()
-        return bool(out) and not out.startswith("Z")
+        os.kill(pid, 0)
+    except PermissionError:
+        return True      # exists, owned by someone else
+    except ProcessLookupError:
+        return False     # no such process
     except Exception:
         return False
+    if os.name != "nt":
+        try:
+            out = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "stat="],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+            if out.startswith("Z"):
+                return False
+        except Exception:
+            pass
+    return True
 
 
 def routing_code(uuid, tags_state):
@@ -402,10 +500,10 @@ def resume_spawn(uuid, meta, cfg, msg):
         log(f"resume skipped for {uuid[:8]}: cwd not a real dir ({cwd!r})", warn=True)
         return None
     if cfg.get("dry_run", True):
-        log(f"[DRY] would launch resume driver: {WRAPPER} {uuid[:8]} "
+        log(f"[DRY] would launch resume driver: {RESUMER} {uuid[:8]} "
             f"{mode} {cwd} {msg[:60]!r}", dry=True)
         return None
-    cmd = [WRAPPER, uuid, mode, cwd, msg]
+    cmd = [PYBIN, RESUMER, uuid, mode, cwd, msg]
     out_path = os.path.join(BASE, "log", f"resume-{uuid[:8]}.log")
     try:
         proc = subprocess.Popen(
@@ -426,11 +524,11 @@ def resume_spawn(uuid, meta, cfg, msg):
 
 
 def send_mail(cfg, subject, body, code=None):
-    """Route through core-notify.sh. Dry-run logs instead of sending."""
+    """Route through mailer.py (cross-platform). Dry-run logs instead of sending."""
     if cfg.get("dry_run", True):
         log(f"[DRY] mail WOULD send: subject={subject!r} body={body[:60]!r} code={code}", dry=True)
         return True
-    args = [os.path.join(BASE, "core-notify.sh"), "--body-file"]
+    args = [PYBIN, MAILER, "--body-file"]
     tmp = os.path.join(STATE_DIR, "mail-body.txt")
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(body)
@@ -457,15 +555,42 @@ def send_mail(cfg, subject, body, code=None):
 def page_for(uuid, meta, status, detail, code, cfg, sstate):
     cwd = meta.get("cwd") or "?"
     title = _session_title(uuid, meta.get("jsonl", ""))
-    body = (
-        f"Conversation needs you: {title or '(no title)'}\n"
-        f"Session: {uuid}\n"
-        f"Workspace: {cwd}\n"
-        f"Mode: {meta.get('mode')}\n"
-        f"Status: {status} — {detail}\n\n"
+    routing = (
         f"Reply to this mail and your answer will be sent back to exactly this\n"
         f"conversation (the {code} tag routes it)."
     )
+    hdr = (
+        f"Conversation: {title or '(no title)'}\n"
+        f"Session: {uuid}\n"
+        f"Workspace: {cwd}\n"
+        f"Mode: {meta.get('mode')}\n\n"
+    )
+    if detail.endswith("::allow::"):
+        want = detail[: -len(" ::allow::")]
+        body = (
+            f"{hdr}This conversation is waiting for your approval to run:\n\n"
+            f"    {want}\n\n"
+            f"Reply one of:\n"
+            f"  Allow — let it run\n"
+            f"  Deny — refuse (the conversation is told you denied)\n"
+            f"  or paste a corrected command — it is sent back as your instruction.\n\n"
+            f"{routing}"
+        )
+    elif " ::options:: " in detail:
+        question, _, optlines = detail.partition(" ::options:: ")
+        body = (
+            f"{hdr}This conversation is asking you a question:\n\n"
+            f"    {question}\n\n"
+            f"Reply with the number/letter of your choice, or your own words:\n"
+            f"{optlines.replace(' || ', chr(10))}\n\n"
+            f"{routing}"
+        )
+    else:
+        body = (
+            f"{hdr}This conversation needs your reply:\n\n"
+            f"    {detail}\n\n"
+            f"{routing}"
+        )
     subject = f"CORE: {title[:60]}{'…' if len(title) > 60 else ''} needs you" if title else "CORE: one of your conversations needs you"
     ok = send_mail(cfg, subject, body, code=code[3:] if code.startswith("cc-") else code)
     if not ok:

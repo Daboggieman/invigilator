@@ -1,0 +1,14 @@
+[Unit]
+Description=Invigilator overnight guardian (notifier-only)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/recoding/invigilator
+ExecStart=/usr/bin/python3 /home/recoding/invigilator/guardian.py --real-mail --interval 300
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
