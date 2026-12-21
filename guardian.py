@@ -127,7 +127,7 @@ def run_pass(cfg, real_mail, dry_preview):
 
         # skip anything the live broker already paged within the last 2h
         try:
-            with open(os.path.expanduser("~/.claude-supervisor/state/sessions.json"), encoding="utf-8") as fh:
+            with open(os.path.join(S.STATE_DIR, "sessions.json"), encoding="utf-8") as fh:
                 live = json.load(fh)
         except Exception:
             live = {}

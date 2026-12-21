@@ -1,6 +1,6 @@
 [Unit]
 Description=Start claude-supervisor the moment a conversation opens in the Claude Code VS Code extension
-Documentation=file:///home/recoding/.claude-supervisor/README.md
+Documentation=file:///home/recoding/invigilator/README.md
 
 [Path]
 # Fires when the extension records a new/permission-updated open conversation.

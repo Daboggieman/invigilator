@@ -1,15 +1,15 @@
 [Unit]
 Description=Claude Code global supervisor (CORE) — resumes stalled conversations, pages the owner, routes emailed replies
-Documentation=file:///home/recoding/.claude-supervisor/README.md
+Documentation=file:///home/recoding/invigilator/README.md
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
 # Provider credentials for the resume driver (captured from the extension host).
-EnvironmentFile=/home/recoding/.claude-supervisor/env
-ExecStart=/home/recoding/.claude-supervisor/supervisor.py --loop
-WorkingDirectory=/home/recoding/.claude-supervisor
+EnvironmentFile=/home/recoding/invigilator/env
+ExecStart=/home/recoding/invigilator/supervisor.py --loop
+WorkingDirectory=/home/recoding/invigilator
 Restart=always
 RestartSec=10
 
