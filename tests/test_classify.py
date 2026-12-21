@@ -55,12 +55,29 @@ check("perm->awaiting", st=="awaiting", True)
 check("perm->allow-marker", "::allow::" in det, True)
 os.unlink(j)
 
-raw = mkjsonl([json.loads(T("user",[{"type":"text","text":"x"}])), e_pending[-1]])
-with open(raw,"a") as fh: fh.write("inference service temporarily unavailable\n")
+raw = mkjsonl([json.loads(T("user",[{"type":"text","text":"x"}])), e_pending[-1],
+               {"type":"system","entrypoint":"claude-vscode","cwd":".",
+                "level":"error",
+                "error":{"message":"inference service temporarily unavailable",
+                         "formatted":"inference service temporarily unavailable"},
+                "timestamp":"2026-12-21T00:00:00.000Z"}])
 os.utime(raw, (time.time()-3600,)*2)
 st,det = S.classify("u2", {"jsonl":raw,"mode":"auto"}, cfg, {})
 check("marker-beats-pending->stalled", st=="stalled", True)
 os.unlink(raw)
+
+# A stall-looking substring must NOT trip on metadata-only records: a model id /
+# beta string embedding 502 (e.g. "claude-code-20250219") is not a provider error.
+meta_raw = mkjsonl([json.loads(T("user",[{"type":"text","text":"done building"}])),
+                    json.loads(T("assistant",[{"type":"text","text":"Finished."}]))])
+with open(meta_raw,"a") as fh:
+    fh.write(json.dumps({"type":"api-request","sessionId":"u2","id":"x",
+                         "params":{"model":"zai-org/GLM-5.3-Flash",
+                                   "betas":["claude-code-20250219"]}})+"\n")
+os.utime(meta_raw, (time.time()-3600,)*2)
+st,det = S.classify("u2b", {"jsonl":meta_raw,"mode":"auto"}, cfg, {})
+check("metadata-502-not-stall", st=="finished", True)
+os.unlink(meta_raw)
 
 qj = mkjsonl([json.loads(T("user",[{"type":"text","text":"hi"}])), json.loads(T("assistant",[{"type":"text","text":"Which one?\n1. A\n2. B"}]))])
 st,det = S.classify("u3", {"jsonl":qj,"mode":"auto"}, cfg, {})

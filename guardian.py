@@ -150,21 +150,23 @@ def run_pass(cfg, real_mail, dry_preview):
                 else:
                     glog("[preview would mail] %s %s: %.120s" % (kind, uuid[:8], detail))
         elif status == "finished" and prev_status in ("active", "resuming", "stalled", "awaiting", None):
-            tail_text = detail[len("last text: "):] if detail.startswith("last text: ") else detail
-            if tail_text not in ("", "no transcript mtime"):
+            final = S._final_assistant_text(S._tail_entries(meta["jsonl"])).strip()
+            if final:
                 evkey = "done:" + uuid
                 if not events.get(evkey):
-                    events[evkey] = tail_text[:200]
+                    events[evkey] = final[:200]
                     if real_mail:
-                        body = ("Conversation finished what it was doing:\n\n"
+                        body = ("A conversation finished its task, and this was its final reply:\n\n"
                                 "Session: %s\nWorkspace: %s\n\n"
-                                "Final answer:\n%s\n\n"
-                                "Reply if you want me to pass anything back to it." % (
-                                    uuid, meta.get("cwd") or "?", tail_text))
-                        mail(cfg, "CORE: conversation done", body, code=code)
+                                "Final reply:\n%s\n\n"
+                                "Reply to this mail and your answer is routed back to that "
+                                "exact conversation — give it your next task, question or "
+                                "change and it will continue from there." % (
+                                    uuid, meta.get("cwd") or "?", final))
+                        mail(cfg, "CORE: conversation done — final reply", body, code=code)
                         glog("mailed done %s" % uuid[:8])
                     else:
-                        glog("[preview would mail] done %s: %.80s" % (uuid[:8], tail_text))
+                        glog("[preview would mail] done %s: %.80s" % (uuid[:8], final))
 
     st["prev"] = prev
     st["last_pass"] = now

@@ -65,6 +65,9 @@ def send(subject, body, recipient, from_name, from_addr, key, code=None, dry_run
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
+            # Cloudflare WAF on api.resend.com bans the default Python-urllib
+            # signature (HTTP 403, "error code: 1010"). A real UA is required.
+            "User-Agent": "CORE-mailer/1.0 (Claude Code supervisor)",
         },
     )
     try:

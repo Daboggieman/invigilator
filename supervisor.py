@@ -134,9 +134,10 @@ def save_json(path, obj):
 
 def _open_in_extension():
     """sessionIds of conversations open in a currently-running VS Code window:
-    descriptors in ~/.claude/sessions/<pid>.json whose owning pid is alive.
-    A closed window leaves its descriptor behind, but its pid is dead, so it is
-    excluded — the guard never supervises archived or unopened conversations."""
+    descriptors in ~/.claude/sessions/<pid>.json whose owning pid is alive AND
+    whose descriptor entrypoint is the extension itself. A closed window's pid
+    dies and sdk-cli clones (spawned by this broker's own resume) are excluded —
+    the guard never supervises archived, unopened, or clone-only conversations."""
     live = set()
     for f in glob.glob(os.path.join(SESSIONS_DIR, "[0-9]*.json")):
         try:
@@ -146,7 +147,7 @@ def _open_in_extension():
             continue
         sid = d.get("sessionId")
         pid = d.get("pid")
-        if sid and pid and _pid_alive(pid):
+        if sid and pid and _pid_alive(pid) and d.get("entrypoint") == "claude-vscode":
             live.add(sid)
     return live
 
@@ -398,6 +399,42 @@ def _session_title(uuid, jsonl):
         f.close()
 
 
+def _error_text(entries):
+    """Every piece of genuinely error-bearing text in the tail: structured
+    `error` fields (dict/string) on entries, error-flavored tool results and
+    error-carrying assistant/user content. Metadata-only records (api-request,
+    api-request-blob) are deliberately NOT scanned: their UUIDs, token counts
+    and model names routinely embed substrings like 429/502/503, so matching
+    the raw JSON blob false-positives every idle conversation into a stall."""
+    parts = []
+    for ent in entries:
+        err = ent.get("error")
+        if isinstance(err, dict):
+            for k in ("message", "formatted", "reason"):
+                v = err.get(k)
+                if isinstance(v, str) and v:
+                    parts.append(v)
+        elif isinstance(err, str) and err:
+            parts.append(err)
+        msg = ent.get("message") or {}
+        if isinstance(msg, dict):
+            if isinstance(msg.get("error"), str) and msg["error"]:
+                parts.append(msg["error"])
+            content = msg.get("content")
+            if isinstance(content, list):
+                for p in content:
+                    if not isinstance(p, dict):
+                        continue
+                    if p.get("type") == "tool_result" and p.get("is_error"):
+                        c = p.get("content")
+                        if isinstance(c, str) and c:
+                            parts.append(c)
+                    elif isinstance(p.get("text"), str) and p.get(
+                        "type") in ("text", "thinking") and p.get("is_error"):
+                        parts.append(p["text"])
+    return "\n".join(parts)
+
+
 def classify(uuid, meta, cfg, running):
     """Return (status, detail). status in active|resuming|stalled|awaiting|finished."""
     jsonl = meta["jsonl"]
@@ -420,9 +457,8 @@ def classify(uuid, meta, cfg, running):
         return "finished", f"abandoned (last write {int(age // 3600)}h ago)"
 
     entries = _tail_entries(jsonl)
-    raw = _raw_tail(jsonl)
     markers = cfg.get("stall_markers", [])
-    hit = [m for m in markers if m in raw]
+    hit = [m for m in markers if m in _error_text(entries)]
 
     final_text = _final_assistant_text(entries)
     in_flight = _in_flight(entries)
