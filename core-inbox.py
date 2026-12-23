@@ -75,6 +75,32 @@ def decode_bytes(payload, charset):
         return payload.decode("utf-8", errors="replace")
 
 
+def stable_id(msg):
+    """A dedup key that never moves when mail arrives or is expunged.
+
+    Sequence numbers (the old 'S:NNN' ids) shift as the folder changes —
+    a fresh reply can silently collide with a stale phantom and be skipped.
+    Key instead on the RFC2703 Message-ID when Gmail provides one (it normally
+    does for replies), else a content hash derived from stable headers.
+    Returned with a short tag so label and sent copies can never collide.
+    """
+    mid = (decode(msg.get("Message-ID")) or "").strip()
+    if mid:
+        return "m:" + mid
+    # fallback: deterministic content key, not position-dependent
+    import hashlib
+    raw = (decode(msg.get("From") or "") + "|" + decode(msg.get("Subject") or "")
+           + "|" + (msg.get("Date") or ""))
+    return "h:" + hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def recent_days(n):
+    """IMAP SINCE string for the last n days (e.g. '20-Dec-2026')."""
+    import datetime
+    d = datetime.date.today() - datetime.timedelta(days=n)
+    return d.strftime("%d-%b-%Y")
+
+
 def body_text(msg):
     """Plain-text body, best-effort, truncated — never a full dump."""
     if msg.is_multipart():
@@ -128,20 +154,66 @@ def main():
         target = label
         mail.select(target)
 
-        status, data = mail.search(None, "ALL")
+        status, data = mail.search(None, "SINCE", recent_days(10))
         ids = data[0].split()
         print(json.dumps({"type": "meta", "folder": target, "label_found": True,
                           "count": len(ids)}))
-        for num in ids:
-            status, msgdata = mail.fetch(num, "(RFC822)")
-            if status != "OK":
-                continue
-            msg = message_from_bytes(msgdata[0][1])
-            from_lower = (decode(msg.get("From")) or "").lower()
-            if "resend.dev" in from_lower:
-                continue  # our own outbound pages/digests — never treat as replies
+        # Batch header peek: fetch every message's headers in ONE IMAP command.
+        # Per-message round-trips over a flaky link blew the broker's 90s budget
+        # once the CORE label grew to hundreds of pages/digests; batching turns
+        # N fetch calls + N body calls into 2 commands regardless of N.
+        candidates = {}  # num -> header-only message (unbounded, full body later)
+        try:
+            comma = b",".join(ids)
+            status, hdrs = mail.fetch(comma, "(BODY.PEEK[HEADER])")
+        except Exception:
+            status, hdrs = "ERR", None
+        if status == "OK" and hdrs:
+            for part in hdrs:
+                if not isinstance(part, tuple) or not part or len(part) < 2:
+                    continue  # skip b')' completion markers etc.
+                num_b, hdr_bytes = part[0], part[1]
+                hdr_msg = message_from_bytes(hdr_bytes if isinstance(hdr_bytes, bytes) else b"")
+                from_lower = (decode(hdr_msg.get("From")) or "").lower()
+                if "resend.dev" in from_lower:
+                    continue  # our own outbound — never a reply
+                candidates[num_b] = hdr_msg
+        elif ids:
+            # fallback: slow per-message path (rare), still bounded by the window
+            for num in ids:
+                try:
+                    status, hdr = mail.fetch(num, "(BODY.PEEK[HEADER])")
+                except Exception:
+                    continue
+                if status != "OK":
+                    continue
+                hdr_msg = message_from_bytes(hdr[0][1])
+                from_lower = (decode(hdr_msg.get("From")) or "").lower()
+                if "resend.dev" in from_lower:
+                    continue
+                candidates[num] = hdr_msg
+
+        print(json.dumps({"type": "meta", "folder": target, "label_found": True,
+                          "count": len(ids), "candidates": len(candidates)}))
+
+        # Full bodies only for candidates, again batched.
+        body_cache = {}
+        if candidates:
+            ccomma = b",".join(candidates)
+            try:
+                status, mdata = mail.fetch(ccomma, "(RFC822)")
+            except Exception:
+                status = "ERR"
+            if status == "OK" and mdata:
+                for part in mdata:
+                    if isinstance(part, tuple) and part and len(part) >= 2:
+                        body_cache[part[0]] = message_from_bytes(part[1])
+
+        for num_b, hdr_msg in candidates.items():
+            msg = body_cache.get(num_b, hdr_msg)
             record = {
-                "id": num.decode(),
+                "id": stable_id(msg),
+                "seq": num_b.decode(),
                 "from": decode(msg.get("From")),
                 "subject": decode(msg.get("Subject")),
                 "date": msg.get("Date", ""),
@@ -151,8 +223,8 @@ def main():
             print(json.dumps(record))
             # Safety invariant: NEVER mark personal INBOX mail seen. Only mail in
             # the dedicated label is CLI-authored and may be consumed.
-            if not args.no_seen and label_found:
-                mail.store(num, "+FLAGS", "\\Seen")
+            if not args.no_seen and label_found and num_b in body_cache:
+                mail.store(num_b, "+FLAGS", "\\Seen")
 
         # Owner replies live as sent copies in their own mailbox, and Gmail does
         # not always stamp the label onto the sent copy (replies stay "inside
@@ -165,7 +237,7 @@ def main():
                 # Replies carry the [cc-XXXXX] routing tag in their subject even
                 # when the client addresses them back to the owner's own mailbox,
                 # so match by tag, not recipient.
-                st, sdata = mail.search(None, "SUBJECT", "cc-")
+                st, sdata = mail.search(None, "SINCE", recent_days(10), "SUBJECT", "cc-")
                 for num in (sdata[0].split() if sdata and sdata[0] else []):
                     try:
                         st2, mdata = mail.fetch(num, "(RFC822)")
@@ -176,7 +248,8 @@ def main():
                         if not re.search(r"\[cc-[0-9a-f]{4,6}\]", subj, re.IGNORECASE):
                             continue
                         print(json.dumps({
-                            "id": "S:" + num.decode(),
+                            "id": stable_id(msg),
+                            "seq": "S:" + num.decode(),
                             "from": decode(msg.get("From")),
                             "subject": subj,
                             "date": msg.get("Date", ""),

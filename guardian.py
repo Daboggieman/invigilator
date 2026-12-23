@@ -125,7 +125,9 @@ def run_pass(cfg, real_mail, dry_preview):
         prev[uuid] = status
         code = S.routing_code(uuid, tags)
 
-        # skip anything the live broker already paged within the last 2h
+        # skip anything the live broker already paged within the last 2h —
+        # the broker owns awaiting/stalled pages (and their reply routing), so
+        # guardian must stay silent, NOT re-arm its own dedup for a second mail.
         try:
             with open(os.path.join(S.STATE_DIR, "sessions.json"), encoding="utf-8") as fh:
                 live = json.load(fh)
@@ -134,10 +136,7 @@ def run_pass(cfg, real_mail, dry_preview):
         stbl = live.get(uuid, {})
         last_page = stbl.get("page_sent_at") or 0
         if last_page and (now - last_page) < 7200:
-            if status in ("awaiting", "stalled"):
-                for k in ("awaiting:" + uuid, "perm:" + uuid, "done:" + uuid):
-                    events.pop(k, None)
-            continue
+            continue  # broker handled it; no duplicate page, keep events intact
 
         if status == "awaiting":
             kind = "perm" if detail.endswith("::allow::") else "awaiting"
