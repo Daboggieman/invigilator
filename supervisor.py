@@ -631,10 +631,11 @@ def page_for(uuid, meta, status, detail, code, cfg, sstate):
     ok = send_mail(cfg, subject, body, code=code[3:] if code.startswith("cc-") else code)
     if not ok:
         log(f"page NOT stamped for {uuid[:8]} — will retry on a later tick", warn=True)
-        return
+        return False
     st = sstate.setdefault(uuid, {})
     st["page_sent_at"] = time.time()
     st["page_subject"] = subject
+    return True
 
 
 def route_inbox(cfg, sessions, sstate, tags):
