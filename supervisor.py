@@ -697,8 +697,13 @@ def route_inbox(cfg, sessions, sstate, tags):
         reply = f"Owner reply (routing {m.group(1) if m else 'untagged'}): {body}"
         meta = sessions[routed]
         if routed in spawned_this_tick:
-            log(f"routed mail {mid} -> {routed[:8]} SKIPPED (already injected this tick)")
-            seen.append(mid)
+            # One injection per conversation per tick protects against spawning a
+            # storm of resume processes. But a second/third reply that arrives in
+            # the same window is a REAL owner message — it must NOT be marked seen
+            # and dropped. Leave it unconsumed: core-inbox re-emits it next poll,
+            # spawned_this_tick resets each tick, so it routes then (chronological
+            # order, one per tick, nothing lost).
+            log(f"routed mail {mid} -> {routed[:8]} DEFERRED (one injection/tick; next poll)")
             continue
         pid = resume_spawn(routed, meta, cfg, reply)
         spawned_this_tick.add(routed)

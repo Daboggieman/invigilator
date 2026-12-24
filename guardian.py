@@ -168,6 +168,7 @@ def run_pass(cfg, real_mail, dry_preview):
                         glog("[preview would mail] done %s: %.80s" % (uuid[:8], final))
 
     st["prev"] = prev
+    st["events"] = events
     st["last_pass"] = now
     save_state(st)
 
