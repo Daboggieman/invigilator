@@ -9,7 +9,7 @@ flags — the owner's own replies arrive with \Seen already set), and anything
 else can read this channel too.
 
 Config: ~/.kairo-mailrc (chmod 600):
-    GMAIL_USER, GMAIL_APP_PASSWORD, MAIL_LABEL (default "Kairo")
+    GMAIL_USER, GMAIL_APP_PASSWORD, MAIL_LABEL (default "CORE")
 
 Flags:
     --no-seen   do NOT mark fetched messages as seen (dry-run safety)

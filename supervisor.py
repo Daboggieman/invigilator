@@ -15,8 +15,8 @@ process that watches ALL open conversations across every workspace and:
 
 Dry-run mode (config "dry_run": true) classifies and logs but takes NO action.
 
-Stdlib only. Config: ~/.claude-supervisor/config.json. Creds: ~/.kairo-mailrc.
-State/logs live in ~/.claude-supervisor/{state,log}.
+Stdlib only. Config: config.json in this repo dir. Creds: ~/.kairo-mailrc.
+State/logs live in this repo dir: ./state and ./log (self-contained).
 
 Usage: supervisor.py --once | --loop | --status | --test-resume <uuid> [msg]
 """
